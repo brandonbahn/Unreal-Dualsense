@@ -4,11 +4,19 @@
 
 #pragma once
 
+#include "API/Types/SonyGamepadAudioSettings.h"
 #include "AudioResampler.h"
 #include "Containers/Queue.h"
 #include "CoreMinimal.h"
 #include "GCore/Interfaces/Segregations/IGamepadAudioHaptics.h"
 #include "ISubmixBufferListener.h"
+#include <atomic>
+#include <memory>
+
+// Forward-declare so we don't pull miniaudio into every TU that includes this header.
+// The actual definition is in GCore/Types/Structs/Context/AudioContext.h and is included
+// from the implementation file.
+struct FAudioDeviceContext;
 
 /**
  Class responsible for handling audio submix buffers and preparing audio data for haptic feedback systems.
@@ -30,6 +38,21 @@ class FAudioHapticsListener : public ISubmixBufferListener
 	 */
 public:
 	FAudioHapticsListener(int32 InDeviceId, USoundSubmix* InSubmix, bool bIsWireless);
+	FAudioHapticsListener(int32 InDeviceId, USoundSubmix* InSubmix, bool bIsWireless, const FSonyGamepadAudioSettings& InSettings);
+	FAudioHapticsListener(int32 InDeviceId, USoundSubmix* InSubmix, bool bIsWireless, const FSonyGamepadAudioSettings& InSettings, std::shared_ptr<FAudioDeviceContext> InAudioContext);
+	// Explicit destructor declaration so the compiler doesn't try to generate it inline
+	// (which would require FAudioDeviceContext to be complete here). Defined in the .cpp.
+	~FAudioHapticsListener();
+
+	/** Replace the active audio settings; takes effect on the next buffer. Thread-safe enough for game-thread writes
+	    against audio-thread reads — fields are POD and per-buffer code snapshots them locally. */
+	void SetSettings(const FSonyGamepadAudioSettings& InSettings);
+
+	/** Convenience setter for just the pre-clamp gain. */
+	void SetGain(float InGain);
+
+	/** Read the currently active settings. */
+	FSonyGamepadAudioSettings GetSettings() const { return Settings; }
 
 	/**
 	 Determines if the audio processing system is actively rendering audio.
@@ -70,6 +93,14 @@ public:
 	{
 		return Submix;
 	}
+
+	/**
+	 True while a ConsumeHapticsQueue call is running on some thread. The registry's tick should
+	 check this before dispatching a new consume task, because the underlying packet queue is
+	 single-consumer — concurrent consumers corrupt the queue state and crash inside memmove.
+	 Atomic for cross-thread visibility (audio thread / game thread / background task thread).
+	 */
+	bool IsConsumeInFlight() const { return bConsumeInFlight.load(std::memory_order_acquire); }
 
 	/**
 	Called when a new buffer has been rendered for a given submix
@@ -155,4 +186,37 @@ private:
 	 in the right channel audio signal based on the filter's cutoff frequency.
 	 */
 	float LowPassState_Right = 0.0f;
+
+	/**
+	 Set true at the start of ConsumeHapticsQueue and back to false when it returns. Prevents
+	 the SPSC packet queue from being drained by concurrent threads when AsyncTask dispatch
+	 piles up on slow hid_write calls.
+	 */
+	mutable std::atomic<bool> bConsumeInFlight{ false };
+
+	/**
+	 User-tunable audio settings (route, gain, BT filter mode, etc.). Mutated from the game
+	 thread via SetSettings; read from audio + background threads. POD fields read with
+	 best-effort consistency (each per-buffer loop snapshots locally).
+	 */
+	FSonyGamepadAudioSettings Settings;
+
+	/**
+	 USB only: direct handle to the miniaudio playback context's ring buffer. OnNewSubmixBuffer
+	 writes interleaved int16 samples here from the Unreal audio thread, bypassing the SPSC
+	 queue + game-thread Tick + ConsumeHapticsQueue path entirely. CoreAudio's DataCallback
+	 reads from the same ring buffer on its own audio thread. Both ends real-time, no jitter
+	 from game-thread bursts. Null on BT (which uses the HID-write consume path).
+	 */
+	std::shared_ptr<FAudioDeviceContext> DirectAudioContext;
+
+	/** Last wall-clock time we emitted a per-buffer diagnostic log. Throttled to ~1Hz so the
+	    log doesn't get flooded by per-buffer messages at the audio-render rate. */
+	mutable double LastLoggedSubmixBufferTime = 0.0;
+	mutable double LastLoggedConsumeTime = 0.0;
+
+	/** Running peak-sample tracker between log emissions; reset on each emission. */
+	mutable float PeakSampleSinceLastLog = 0.0f;
+	mutable int32 BuffersSeenSinceLastLog = 0;
+	mutable int32 PacketsConsumedSinceLastLog = 0;
 };

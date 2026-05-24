@@ -11,6 +11,7 @@
 #include "GCore/Types/Structs/Config/GamepadCalibration.h"
 #include "GCore/Types/Structs/Context/DeviceContext.h"
 #include "GImplementations/Utils/GamepadSensors.h"
+#include "Helpers/DualSenseLog.h"
 #include <hidapi/hidapi.h>
 #include <cstring>
 #include <string>
@@ -251,14 +252,13 @@ void FMacDeviceInfo::InitializeAudioDevice(FDeviceContext* Context)
 		return;
 	}
 
-	// Initialize miniaudio context for device enumeration
 	ma_context maContext;
 	if (ma_context_init(nullptr, 0, nullptr, &maContext) != MA_SUCCESS)
 	{
+		UE_LOG(LogDualSense, Warning, TEXT("[Mac Audio] ma_context_init failed; controller audio output unavailable."));
 		return;
 	}
 
-	// Get playback devices
 	ma_device_info* pPlaybackInfos;
 	ma_uint32 playbackCount;
 	ma_device_info* pCaptureInfos;
@@ -266,13 +266,20 @@ void FMacDeviceInfo::InitializeAudioDevice(FDeviceContext* Context)
 
 	if (ma_context_get_devices(&maContext, &pPlaybackInfos, &playbackCount, &pCaptureInfos, &captureCount) != MA_SUCCESS)
 	{
+		UE_LOG(LogDualSense, Warning, TEXT("[Mac Audio] ma_context_get_devices failed."));
 		ma_context_uninit(&maContext);
 		return;
 	}
 
-	// Search for DualSense audio device
+	UE_LOG(LogDualSense, Log, TEXT("[Mac Audio] Enumerated %u CoreAudio playback devices:"), playbackCount);
+	for (ma_uint32 i = 0; i < playbackCount; i++)
+	{
+		UE_LOG(LogDualSense, Log, TEXT("[Mac Audio]   [%u] %s"), i, UTF8_TO_TCHAR(pPlaybackInfos[i].name));
+	}
+
 	ma_device_id* pFoundDeviceId = nullptr;
 	ma_device_id foundDeviceId;
+	std::string foundDeviceName;
 
 	for (ma_uint32 i = 0; i < playbackCount; i++)
 	{
@@ -283,16 +290,41 @@ void FMacDeviceInfo::InitializeAudioDevice(FDeviceContext* Context)
 		{
 			foundDeviceId = pPlaybackInfos[i].id;
 			pFoundDeviceId = &foundDeviceId;
+			foundDeviceName = deviceName;
 			break;
 		}
 	}
 
-	// Initialize audio context with found device
-	Context->AudioContext = std::make_shared<FAudioDeviceContext>();
-
-	if (pFoundDeviceId)
+	if (!pFoundDeviceId)
 	{
-		Context->AudioContext->InitializeWithDeviceId(pFoundDeviceId, 48000, 4);
+		UE_LOG(LogDualSense, Warning, TEXT("[Mac Audio] No CoreAudio playback device matched 'DualSense' or 'Wireless Controller'. Controller audio output will be silent."));
+		ma_context_uninit(&maContext);
+		return;
+	}
+
+	UE_LOG(LogDualSense, Log, TEXT("[Mac Audio] Matched device '%s'. Opening at 48000 Hz, 4 channels..."), UTF8_TO_TCHAR(foundDeviceName.c_str()));
+
+	Context->AudioContext = std::make_shared<FAudioDeviceContext>();
+	const bool bOpened = Context->AudioContext->InitializeWithDeviceId(pFoundDeviceId, 48000, 4);
+	if (!bOpened || !Context->AudioContext->IsValid())
+	{
+		UE_LOG(LogDualSense, Warning, TEXT("[Mac Audio] InitializeWithDeviceId failed for '%s'."), UTF8_TO_TCHAR(foundDeviceName.c_str()));
+	}
+	else
+	{
+		UE_LOG(LogDualSense, Log,
+			TEXT("[Mac Audio] Audio device opened OK. Internal channels=%d, sampleRate=%d, prefill=%u/%u frames (%.1fms)."),
+			static_cast<int>(Context->AudioContext->Device.playback.internalChannels),
+			static_cast<int>(Context->AudioContext->Device.playback.internalSampleRate),
+			Context->AudioContext->PrefillFramesActual,
+			Context->AudioContext->PrefillFramesRequested,
+			Context->AudioContext->PrefillFramesActual * 1000.0f / 48000.0f);
+		if (Context->AudioContext->PrefillFramesActual < Context->AudioContext->PrefillFramesRequested)
+		{
+			UE_LOG(LogDualSense, Warning,
+				TEXT("[Mac Audio] Pre-fill came up short — expected %u frames but only placed %u. Underruns likely."),
+				Context->AudioContext->PrefillFramesRequested, Context->AudioContext->PrefillFramesActual);
+		}
 	}
 
 	ma_context_uninit(&maContext);

@@ -16,3 +16,5 @@
 /dataSources/
 /dataSources.local.xml
 .idea
+.claude
+.DS_Store

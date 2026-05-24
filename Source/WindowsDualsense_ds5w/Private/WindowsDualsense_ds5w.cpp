@@ -28,6 +28,7 @@
 #endif
 
 #include "DeviceManager.h"
+#include "Implementations/Managers/HapticsRegistry.h"
 #include "InputCoreTypes.h"
 #include "Misc/Paths.h"
 
@@ -82,6 +83,11 @@ void FWindowsDualsense_ds5wModule::StartupModule()
 
 void FWindowsDualsense_ds5wModule::ShutdownModule()
 {
+	// Tear down the haptics registry while the engine is still alive — its static
+	// Instance would otherwise be destroyed during dylib unload after GEngine is gone,
+	// which segfaults inside ~FHapticsRegistry on macOS.
+	FHapticsRegistry::Shutdown();
+
 #if PLATFORM_LINUX
 	SDL_Quit();
 #endif

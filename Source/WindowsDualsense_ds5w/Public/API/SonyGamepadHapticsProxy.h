@@ -4,9 +4,12 @@
 
 #pragma once
 
+#include "API/Types/SonyGamepadAudioSettings.h"
 #include "CoreMinimal.h"
 #include "UObject/Object.h"
 #include "SonyGamepadHapticsProxy.generated.h"
+
+class USoundSubmix;
 
 /**
  *
@@ -37,4 +40,46 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "SonyGamepadHaptics", meta = (DisplayName = "Unregister Submix for devices haptics"))
 	static void UnregisterSubmixForDevice(int32 ControllerId);
+
+	/**
+	 * @brief Registers a submix and applies full audio configuration (route, gain, ring buffer,
+	 * Bluetooth filter) in one call.
+	 *
+	 * Equivalent to RegisterSubmixForDevice + SetAudioSettingsForDevice, but applied atomically
+	 * at register time. Use this when you want a specific configuration (e.g. internal speaker
+	 * route with high gain) from the moment the listener starts running.
+	 *
+	 * @param ControllerId The identifier for the connected DualSense controller.
+	 * @param Submix       The audio submix whose buffers will be streamed to the controller.
+	 * @param Settings     Full audio configuration to apply.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "SonyGamepadHaptics", meta = (DisplayName = "Register Submix for device (with settings)"))
+	static void RegisterSubmixForDeviceWithSettings(int32 ControllerId, USoundSubmix* Submix, FSonyGamepadAudioSettings Settings);
+
+	/**
+	 * @brief Updates the active audio settings on an already-registered controller. Safe to call
+	 * at runtime; new settings take effect on the next audio buffer. Changing the USB ring-buffer
+	 * size triggers a brief reconfigure (~10-30 ms audio gap).
+	 *
+	 * @param ControllerId The identifier for the connected DualSense controller.
+	 * @param Settings     New audio configuration.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "SonyGamepadHaptics", meta = (DisplayName = "Set audio settings for device"))
+	static void SetAudioSettingsForDevice(int32 ControllerId, FSonyGamepadAudioSettings Settings);
+
+	/**
+	 * @brief Convenience setter for just the pre-clamp linear gain on the audio stream.
+	 *
+	 * @param ControllerId The identifier for the connected DualSense controller.
+	 * @param Gain         Linear gain. 1.0 = unity, 2.0 = +6 dB. Clamped to [0, 8].
+	 */
+	UFUNCTION(BlueprintCallable, Category = "SonyGamepadHaptics", meta = (DisplayName = "Set audio gain for device"))
+	static void SetAudioGainForDevice(int32 ControllerId, float Gain);
+
+	/**
+	 * @brief Reads the active audio settings for a controller. Returns defaults if no submix
+	 * is registered for the given controller.
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "SonyGamepadHaptics", meta = (DisplayName = "Get audio settings for device"))
+	static FSonyGamepadAudioSettings GetAudioSettingsForDevice(int32 ControllerId);
 };

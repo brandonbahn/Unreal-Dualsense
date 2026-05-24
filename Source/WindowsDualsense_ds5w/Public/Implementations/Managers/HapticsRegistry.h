@@ -25,6 +25,13 @@ class FHapticsRegistry final : public TSharedFromThis<FHapticsRegistry>, public 
 public:
 	static TSharedPtr<FHapticsRegistry> Get();
 	/**
+	 * Explicitly tears down the singleton while the engine is still alive. Call from
+	 * IModuleInterface::ShutdownModule() — without this, the static Instance is destroyed
+	 * during dylib unload on macOS, after GEngine has been torn down, and dereferencing
+	 * GEngine in that window crashes.
+	 */
+	static void Shutdown();
+	/**
 	 * Creates and associates a new audio haptics listener for a specified input device and submix.
 	 *
 	 * This method ensures that only one listener is active for the given device. If a listener already exists,
@@ -35,6 +42,22 @@ public:
 	 *               If this is null, the method will return without taking any action.
 	 */
 	void CreateListenerForDevice(int32 DeviceId, USoundSubmix* Submix);
+	/**
+	 * Same as CreateListenerForDevice but applies a full set of audio settings (route, gain,
+	 * ring buffer size, Bluetooth filter) at registration time. Sends the firmware audio-control
+	 * enable + route bytes via HID so audio actually reaches the speaker or headphone jack.
+	 */
+	void CreateListenerForDevice(int32 DeviceId, USoundSubmix* Submix, const FSonyGamepadAudioSettings& Settings);
+
+	/** Replace the audio settings for an already-registered device. Changing UsbRingBufferMs
+	    triggers a brief audio device reconfigure (~10-30 ms gap). No-op if no listener exists. */
+	void SetSettingsForDevice(int32 DeviceId, const FSonyGamepadAudioSettings& Settings);
+
+	/** Convenience: update just the pre-clamp gain on the listener for DeviceId. */
+	void SetGainForDevice(int32 DeviceId, float Gain);
+
+	/** Returns the active settings for DeviceId, or defaults if no listener is registered. */
+	FSonyGamepadAudioSettings GetSettingsForDevice(int32 DeviceId) const;
 	/**
 	 * Removes the audio haptics listener for the specified input device.
 	 *
@@ -102,6 +125,20 @@ public:
 	 * game thread over time.
 	 */
 	FTSTicker::FDelegateHandle GameThreadTickerHandle;
+
+	/**
+	 * Handle for the FWorldDelegates::OnWorldCleanup subscription. When a PIE world is being
+	 * cleaned up, we proactively clear all registered listeners so they don't stay attached
+	 * to a dying audio device and drain an empty queue forever. The next PIE session will
+	 * re-register fresh listeners via the user's BP node call.
+	 */
+	FDelegateHandle WorldCleanupDelegateHandle;
+
+	/** Throttle timestamp for the per-tick underrun read on the game thread. */
+	double LastUnderrunLogTime = 0.0;
+
+	/** Handler bound to the OnWorldCleanup delegate. */
+	void HandleWorldCleanup(class UWorld* World, bool bSessionEnded, bool bCleanupResources);
 
 	/**
 	 * Holds the singleton instance of FHapticsRegistry.
